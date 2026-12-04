@@ -41,6 +41,17 @@ JvMTECH:
 
     forcePasswordResetAfterUpdate: false
 
+    # Reject anonymous requests to the backend (below loginUri) before they are dispatched to a
+    # controller. Only the login/logout routes stay public. Anonymous GET/HEAD -> 303 to the login
+    # form, other methods -> 401 (keeps the Neos UI re-login dialog working).
+    backendAuthentication:
+      enabled: false
+      requiredRole: 'Neos.Neos:AbstractEditor'
+      # Regex for paths below loginUri that stay public (matched against the decoded, lowercased
+      # path without the prefix, e.g. "login"). Empty = login, login.<format>, login/token/<token>,
+      # logout, logout.<format>.
+      publicPathsRegex: ''
+
 Neos:
   Neos:
     modules:
@@ -62,3 +73,7 @@ Neos:
         'JvMTECH.NeosHardening.IPAllowlist':
           position: 'before routing'
           middleware: 'JvMTECH\NeosHardening\Middleware\IPAllowListMiddleware'
+        'JvMTECH.NeosHardening.BackendAuthentication':
+          # Needs the security context initialized by securityEntryPoint; must run before dispatch.
+          position: 'after securityEntryPoint'
+          middleware: 'JvMTECH\NeosHardening\Middleware\BackendAuthenticationMiddleware'
