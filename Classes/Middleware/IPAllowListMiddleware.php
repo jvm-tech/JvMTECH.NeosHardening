@@ -19,67 +19,78 @@ class IPAllowListMiddleware implements MiddlewareInterface
 
     public function process(ServerRequestInterface $request, RequestHandlerInterface $handler): ResponseInterface
     {
-        $serverParams = $request->getServerParams();
+        $allowedIPv4 = Arrays::getValueByPath($this->settings, 'allowedIPs.IPv4');
+        $allowedIPv6 = Arrays::getValueByPath($this->settings, 'allowedIPs.IPv6');
+        if ($allowedIPv4 === null || $allowedIPv6 === null || (count($allowedIPv4) <= 0 && count($allowedIPv6) <= 0)) {
+            return $handler->handle($request);
+        }
 
-        if (array_key_exists('REQUEST_URI', $serverParams)) {
-            $requestUri = $serverParams['REQUEST_URI'];
-            $requestUri = substr($requestUri, 0, 1) === '/' ? substr($requestUri, 1) : $requestUri;
+        // Match against the *decoded* request path, like Flow's router does. The raw REQUEST_URI
+        // must not be used: Flow routes e.g. "/%6Eeos/login" to the backend, while a regex on the
+        // raw value would not recognize it and skip the IP check. All leading slashes are stripped.
+        $requestPath = ltrim(rawurldecode($request->getUri()->getPath()), '/');
+        if ($requestPath === '') {
+            return $handler->handle($request);
+        }
 
-            if (
-                $requestUri === ''
-                || Arrays::getValueByPath($this->settings, 'allowedIPs.IPv4') === null
-                || Arrays::getValueByPath($this->settings, 'allowedIPs.IPv6') === null
-                || (
-                    count(Arrays::getValueByPath($this->settings, 'allowedIPs.IPv4')) <= 0
-                    && count(Arrays::getValueByPath($this->settings, 'allowedIPs.IPv6')) <= 0
-                )
-            ) {
-                return $handler->handle($request);
-            }
+        // Case-insensitive by default, so the check never depends on how strictly the router
+        // treats letter case.
+        $regex = '/^(' . preg_quote($this->settings['loginUri'] ?: 'neos', '/') . ')?($|\/)/i';
+        if ($this->settings['loginUriRegex']) {
+            $regex = $this->settings['loginUriRegex'];
+        }
+        if (preg_match($regex, $requestPath) !== 1) {
+            return $handler->handle($request);
+        }
 
-            $regex = '/^(' . ($this->settings['loginUri'] ?: 'neos') . ')?($|\/)/';
-            if ($this->settings['loginUriRegex']) {
-                $regex = $this->settings['loginUriRegex'];
-            }
-            preg_match($regex, $requestUri, $matches);
-            if ($matches) {
-                $serverParamsIpKeys = Arrays::getValueByPath($this->settings, 'allowedIPs.serverParamsIpKeys');
-                ksort($serverParamsIpKeys);
+        $remoteAddress = $this->getRemoteAddress($request);
+        if ($remoteAddress === '') {
+            return new Response(403);
+        }
 
-                $remoteAddress = '';
-                foreach ($serverParamsIpKeys as $serverParamsIpKey) {
-                    if ($remoteAddress = Arrays::getValueByPath($serverParams, $serverParamsIpKey)) {
-                        break;
-                    }
-                }
+        if (in_array($remoteAddress, $allowedIPv4, true) || in_array($remoteAddress, $allowedIPv6, true)) {
+            return $handler->handle($request);
+        }
 
-                if (in_array($remoteAddress, Arrays::getValueByPath($this->settings, 'allowedIPs.IPv4'))
-                    || in_array($remoteAddress, Arrays::getValueByPath($this->settings, 'allowedIPs.IPv6'))
-                ) {
+        if (filter_var($remoteAddress, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)) {
+            foreach ($allowedIPv4 as $allowedIP) {
+                if ($this->ipv4_in_range($remoteAddress, (string)$allowedIP)) {
                     return $handler->handle($request);
                 }
-
-                foreach (Arrays::getValueByPath($this->settings, 'allowedIPs.IPv4') as $allowedIP) {
-                    if (filter_var($remoteAddress, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)
-                        && $this->ipv4_in_range($remoteAddress, $allowedIP)
-                    ) {
-                        return $handler->handle($request);
-                    }
-                }
-
-                foreach (Arrays::getValueByPath($this->settings, 'allowedIPs.IPv6') as $allowedIP) {
-                    if (filter_var($remoteAddress, FILTER_VALIDATE_IP, FILTER_FLAG_IPV6)
-                        && $this->ipv6_in_range($remoteAddress, $allowedIP)
-                    ) {
-                        return $handler->handle($request);
-                    }
-                }
-
-                return new Response(403);
             }
         }
 
-        return $handler->handle($request);
+        if (filter_var($remoteAddress, FILTER_VALIDATE_IP, FILTER_FLAG_IPV6)) {
+            foreach ($allowedIPv6 as $allowedIP) {
+                if ($this->ipv6_in_range($remoteAddress, (string)$allowedIP)) {
+                    return $handler->handle($request);
+                }
+            }
+        }
+
+        return new Response(403);
+    }
+
+    /**
+     * Only server params the client cannot control may be used. By default this is REMOTE_ADDR,
+     * which the web server sets from the TCP connection (or from a header that its own trusted
+     * proxy overwrote). Request headers such as HTTP_X_REAL_IP or HTTP_X_FORWARDED_FOR must only
+     * be configured if a trusted proxy in front always overwrites them – otherwise any client can
+     * claim to come from an allowed IP.
+     */
+    protected function getRemoteAddress(ServerRequestInterface $request): string
+    {
+        $serverParams = $request->getServerParams();
+        $serverParamsIpKeys = array_filter((array)Arrays::getValueByPath($this->settings, 'allowedIPs.serverParamsIpKeys'));
+        ksort($serverParamsIpKeys);
+
+        foreach ($serverParamsIpKeys as $serverParamsIpKey) {
+            $value = trim((string)($serverParams[$serverParamsIpKey] ?? ''));
+            if ($value !== '') {
+                return $value;
+            }
+        }
+        return '';
     }
 
     /**
@@ -139,81 +150,36 @@ class IPAllowListMiddleware implements MiddlewareInterface
     }
 
     /**
-     * https://raw.githubusercontent.com/cloudflarearchive/Cloudflare-Tools/master/cloudflare/ip_in_range.php->ipv6_in_range()
+     * IPv6 match against a single address or a CIDR network (e.g. "2001:db8::/32").
+     * Compares the binary representation, so different notations of the same address
+     * ("2001:db8::1" vs. "2001:0db8:0000::0001") match as well.
      *
-     * @param $ip
-     * @param $range_ip
+     * @param string $ip
+     * @param string $range_ip
      * @return bool
      */
     protected function ipv6_in_range($ip, $range_ip) : bool
     {
-        $pieces = explode ("/", $range_ip, 2);
-        $left_piece = $pieces[0];
-        $right_piece = $pieces[1];
-
-        // Extract out the main IP pieces
-        $ip_pieces = explode("::", $left_piece, 2);
-        $main_ip_piece = $ip_pieces[0];
-        $last_ip_piece = $ip_pieces[1];
-
-        // Pad out the shorthand entries.
-        $main_ip_pieces = explode(":", $main_ip_piece);
-        foreach($main_ip_pieces as $key=>$val) {
-            $main_ip_pieces[$key] = str_pad($main_ip_pieces[$key], 4, "0", STR_PAD_LEFT);
+        [$network, $prefix] = array_pad(explode('/', trim($range_ip), 2), 2, '128');
+        $ipBinary = @inet_pton($ip);
+        $networkBinary = @inet_pton($network);
+        if ($ipBinary === false || $networkBinary === false || strlen($ipBinary) !== 16 || strlen($networkBinary) !== 16
+            || !ctype_digit((string)$prefix) || (int)$prefix > 128
+        ) {
+            return false;
         }
 
-        // Create the first and last pieces that will denote the IPV6 range.
-        $first = $main_ip_pieces;
-        $last = $main_ip_pieces;
-
-        // Check to see if the last IP block (part after ::) is set
-        $last_piece = "";
-        $size = count($main_ip_pieces);
-        if (trim($last_ip_piece) != "") {
-            $last_piece = str_pad($last_ip_piece, 4, "0", STR_PAD_LEFT);
-
-            // Build the full form of the IPV6 address considering the last IP block set
-            for ($i = $size; $i < 7; $i++) {
-                $first[$i] = "0000";
-                $last[$i] = "ffff";
-            }
-            $main_ip_pieces[7] = $last_piece;
+        $prefix = (int)$prefix;
+        $fullBytes = intdiv($prefix, 8);
+        if (strncmp($ipBinary, $networkBinary, $fullBytes) !== 0) {
+            return false;
         }
-        else {
-            // Build the full form of the IPV6 address
-            for ($i = $size; $i < 8; $i++) {
-                $first[$i] = "0000";
-                $last[$i] = "ffff";
-            }
+        $remainingBits = $prefix % 8;
+        if ($remainingBits === 0) {
+            return true;
         }
-
-        // Rebuild the final long form IPV6 address
-        $first = $this->ip2long6(implode(":", $first));
-        $last = $this->ip2long6(implode(":", $last));
-        $in_range = ($ip >= $first && $ip <= $last);
-
-        return $in_range;
-    }
-
-    /**
-     * https://raw.githubusercontent.com/cloudflarearchive/Cloudflare-Tools/master/cloudflare/ip_in_range.php->ip2long6()
-     *
-     * @param $ip
-     * @return string
-     */
-    protected function ip2long6($ip) : string
-    {
-        if (substr_count($ip, '::')) {
-            $ip = str_replace('::', str_repeat(':0000', 8 - substr_count($ip, ':')) . ':', $ip);
-        }
-
-        $ip = explode(':', $ip);
-        $r_ip = '';
-        foreach ($ip as $v) {
-            $r_ip .= str_pad(base_convert($v, 16, 2), 16, 0, STR_PAD_LEFT);
-        }
-
-        return base_convert($r_ip, 2, 10);
+        $mask = (0xFF << (8 - $remainingBits)) & 0xFF;
+        return (ord($ipBinary[$fullBytes]) & $mask) === (ord($networkBinary[$fullBytes]) & $mask);
     }
 
 }

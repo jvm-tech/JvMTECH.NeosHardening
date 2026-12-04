@@ -32,13 +32,34 @@ composer require jvmtech/neos-hardening
   ```
   JvMTECH:
     NeosHardening:
-    allowedIPs:
-      IPv4:
-        - '172.20.30.40'
-        - '172.20.0.0/24'
-      IPv6:
-        - '2001:0db8:85a3:0000:0000:8a2e:0370:7334'
+      allowedIPs:
+        IPv4:
+          - '172.20.30.40'
+          - '172.20.0.0/24'
+        IPv6:
+          - '2001:0db8:85a3:0000:0000:8a2e:0370:7334'
+          - '2001:db8:1234::/48'
   ```
+  The client IP is read from `REMOTE_ADDR` by default. If your site runs behind a reverse proxy,
+  configure the web server's real-IP handling (e.g. nginx `real_ip_header` / `set_real_ip_from`)
+  so that `REMOTE_ADDR` contains the client IP. Only fall back to request headers if a trusted
+  proxy **always overwrites** them – otherwise any client can bypass the allowlist by sending the
+  header itself:
+  ```
+  JvMTECH:
+    NeosHardening:
+      allowedIPs:
+        serverParamsIpKeys:
+          10: 'HTTP_X_REAL_IP' # only if your proxy always overwrites X-Real-IP!
+          20: 'REMOTE_ADDR'
+  ```
+
+  > **Upgrade note (security fix):** Earlier versions read the client IP from the
+  > `X-Real-IP` / `X-Forwarded-For` request headers by default, which clients can set themselves,
+  > and matched the login path on the raw, URL-encoded request URI (`/%6Eeos/...` skipped the
+  > check). Both allowed bypassing the allowlist. The default is now `REMOTE_ADDR`; if editors
+  > are locked out after updating, your web server does not pass the real client IP in
+  > `REMOTE_ADDR` (see above).
 - Define password strength requirements, defaults:
   ```
   JvMTECH:
