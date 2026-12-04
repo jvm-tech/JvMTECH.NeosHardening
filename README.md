@@ -60,6 +60,21 @@ composer require jvmtech/neos-hardening
   > check). Both allowed bypassing the allowlist. The default is now `REMOTE_ADDR`; if editors
   > are locked out after updating, your web server does not pass the real client IP in
   > `REMOTE_ADDR` (see above).
+- Require a logged-in backend user before any backend request reaches a controller:
+  ```
+  JvMTECH:
+    NeosHardening:
+      backendAuthentication:
+        enabled: true
+        # requiredRole: 'Neos.Neos:AbstractEditor' # default
+        # publicPathsRegex: ''                     # default: login, login.<format>, login/token/<token>, logout
+  ```
+  Flow maps controller arguments – which can import and publish uploaded files or modify entities
+  through property mapping – *before* it checks the policy of the action. This middleware rejects
+  anonymous requests below `loginUri` in advance: `GET`/`HEAD` are redirected to the login form,
+  all other methods get a `401` (the Neos UI then shows its re-login dialog). Only the login/logout
+  routes stay public. Extend `publicPathsRegex` if your project has backend routes that must be
+  reachable without a session (e.g. shared preview links).
 - Define password strength requirements, defaults:
   ```
   JvMTECH:
