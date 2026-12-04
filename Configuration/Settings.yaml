@@ -3,7 +3,8 @@ JvMTECH:
     loginUri: 'neos'
     # loginUri: 'neos-random-suffix'
     loginUriRegex: ''
-    # loginUriRegex: '/^(neos)?($|\/)/'
+    # loginUriRegex: '/^(neos)?($|\/)/i'
+    # Note: the regex is matched against the URL-decoded request path without leading slashes.
 
     # allowedIPs: []
     allowedIPs:
@@ -14,9 +15,13 @@ JvMTECH:
       #   - '172.20.0.0/24'
       # IPv6:
       #   - '2001:0db8:85a3:0000:0000:8a2e:0370:7334'
+      # Server params to read the client IP from, first non-empty wins. Only use params the client
+      # cannot control: REMOTE_ADDR (set by the web server). Add header-based params such as
+      # HTTP_X_REAL_IP only if a trusted reverse proxy ALWAYS overwrites that header – otherwise
+      # anyone can bypass the allowlist by sending it. Better: configure your web server's real-IP
+      # handling (e.g. nginx real_ip) so that REMOTE_ADDR already contains the client IP.
       serverParamsIpKeys:
-        10: 'HTTP_X_REAL_IP'
-        20: 'HTTP_X_FORWARDED_FOR'
+        10: 'REMOTE_ADDR'
 
     checkPasswordStrengthOnAddUser: true
     checkPasswordStrengthOnSetUserPassword: true
