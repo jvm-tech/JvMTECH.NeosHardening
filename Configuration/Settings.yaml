@@ -54,6 +54,11 @@ JvMTECH:
 
 Neos:
   Neos:
+    userInterface:
+      translation:
+        autoInclude:
+          'JvMTECH.NeosHardening': ['Modules']
+
     modules:
       administration:
         submodules:
